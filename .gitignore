@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# Workspaces hold your art, clips and credit ledger; keep them out of the repo
+studio.json
+projects/
+logs/
+ledger.csv
+*.mp4
+*.mov
+*.webm
+
+# OS and editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

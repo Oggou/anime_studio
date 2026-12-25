@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "anime_studio"
+version = "0.1.0"
+description = "Plan, generate and assemble anime clips: Codex for images (ChatGPT plan), Kling via the Higgsfield CLI for video, ffmpeg for assembly."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = []
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Environment :: Console",
+  "Topic :: Multimedia :: Video",
+]
+
+[project.urls]
+Homepage = "https://github.com/Oggou/anime_studio"
+Issues = "https://github.com/Oggou/anime_studio/issues"
+
+[project.scripts]
+studio = "anime_studio.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["anime_studio*"]
