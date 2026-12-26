@@ -232,10 +232,31 @@ def _video_request(p, shot, info, final_of=None):
         f = p.frame_path(shot, frame)
         if f and f.exists():
             media_args[f"{frame}-image"] = f
+    # video.references: {"image": [...], "video": [...], "audio": [...]}, paths relative to the
+    # project folder or the workspace. Numbered in the order given ("Image 1 is ...").
+    for kind, refs in (v.get("references") or {}).items():
+        if kind not in ("image", "video", "audio"):
+            raise SystemExit(f"video.references.{kind}: use image, video or audio")
+        paths = []
+        for r in refs or []:
+            rp = Path(r)
+            if not rp.is_absolute():
+                rp = p.dir / rp if (p.dir / rp).exists() else p.ws.root / rp
+            if not rp.exists():
+                raise SystemExit(f"Reference not found: {r}")
+            paths.append(rp)
+        if paths:
+            media_args[f"{kind}-references"] = paths
     # Models such as Kling 4.0 default to text-to-video and refuse frames in that mode.
     mode = next((x for x in info["params"] if x["name"] == "mode"), None)
-    if mode and media_args and "mode" not in params and "image-to-video" in (mode.get("enum") or []):
-        params["mode"] = "image-to-video"
+    if mode and media_args and "mode" not in params:
+        enum = mode.get("enum") or []
+        has_refs = any(k.endswith("-references") for k in media_args)
+        # Frames alone: image-to-video, or Seedance's omni_reference, its only mode that takes frames.
+        for choice in (["reference-to-video", "omni_reference"] if has_refs else []) + ["image-to-video", "omni_reference"]:
+            if choice in enum:
+                params["mode"] = choice
+                break
     return model, params, media_args
 
 
@@ -289,6 +310,9 @@ def _submit(a, final=False):
                                            "model": model, "settings": json.loads(settings),
                                            "credits": credits, "submitted": time.time()})
     p.save_shot(a.shot, shot)
+    if getattr(a, "no_wait", False):
+        say(f"Submitted job {job_id}. Not waiting: `studio fetch {p.name}` collects every queued job.")
+        return
     say(f"Submitted job {job_id}. Waiting up to {a.timeout} min (safe to stop; "
         f"`studio fetch {p.name} {a.shot}` collects it later).")
     _collect(ws, p, a.shot, job_id, a.timeout)
@@ -396,17 +420,23 @@ def cmd_cut(a):
     ws = find_workspace(a.workspace)
     p = Project(ws, a.project)
     order = a.shots.split(",") if a.shots else p.shots()
-    files = []
+    files, trims = [], []
     for s in order:
         shot = p.shot(s)
         t = next((t for t in shot["takes"] if t.get("approved")), None)
+        if not t and a.latest and shot["takes"]:
+            t = shot["takes"][-1]
         if not t:
-            say(f"skip {s}: no approved take")
+            say(f"skip {s}: no approved take" + ("" if a.latest else " (--latest uses the newest take)"))
             continue
         files.append(p.shot_dir(s) / "takes" / (t.get("final_file") or t["file"]))
+        edit = shot.get("edit") or {}
+        trims.append((edit.get("in"), edit.get("out")) if (edit.get("in") or edit.get("out")) else None)
+    twos = a.twos if a.twos is not None else p.meta.get("timing") == "twos"
+    w, h = (int(x) for x in a.size.lower().split("x"))
     out = next_version(p.dir / "cuts", f"{p.name}_cut", ".mp4")
-    media.concat(files, out)
-    say(f"Assembled {len(files)} shot(s): {out}")
+    media.concat(files, out, width=w, height=h, twos=twos, trims=trims)
+    say(f"Assembled {len(files)} shot(s){' on twos' if twos else ''}: {out}")
 
 
 def cmd_budget(a):
@@ -517,6 +547,8 @@ def build_parser():
         s.add_argument("shot")
         s.add_argument("--yes", action="store_true", help="actually spend the credits")
         s.add_argument("--timeout", type=int, default=30, help="minutes to wait for the job")
+        s.add_argument("--no-wait", action="store_true",
+                       help="submit and return; collect later with `studio fetch` (queue several shots at once)")
         s.set_defaults(fn=fn)
 
     s = sub.add_parser("final", help="re-render an approved 480p take at 1080p")
@@ -525,6 +557,7 @@ def build_parser():
     s.add_argument("take", type=int)
     s.add_argument("--yes", action="store_true")
     s.add_argument("--timeout", type=int, default=30)
+    s.add_argument("--no-wait", action="store_true", help="submit and return; collect later with `studio fetch`")
     s.set_defaults(fn=cmd_final)
 
     s = sub.add_parser("fetch", help="collect video jobs whose wait was interrupted")
@@ -548,6 +581,12 @@ def build_parser():
     s = sub.add_parser("cut", help="join approved takes into one MP4")
     s.add_argument("project")
     s.add_argument("--shots", help="comma-separated order (default: shot names in order)")
+    s.add_argument("--latest", action="store_true", help="use each shot's newest take when none is approved (review cuts)")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--twos", dest="twos", action="store_true", default=None,
+                   help="anime timing: hold every drawing for two frames (default: project timing setting)")
+    g.add_argument("--no-twos", dest="twos", action="store_false")
+    s.add_argument("--size", default="1920x1080", help="output size, e.g. 848x480 for drafts")
     s.set_defaults(fn=cmd_cut)
 
     sub.add_parser("budget", help="credits spent per project and current balance").set_defaults(fn=cmd_budget)

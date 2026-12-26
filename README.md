@@ -19,8 +19,10 @@ studio quote skyfall s01_jump           # price it; nothing is spent
 studio draft skyfall s01_jump --yes     # 480p Kling take + frame strip
 studio approve skyfall s01_jump 1
 studio final skyfall s01_jump 1 --yes   # 1080p re-render of the approved take
+studio draft skyfall s02_turn --yes --no-wait   # queue a job and return at once
 studio fetch skyfall                    # collect any job whose wait was interrupted
 studio cut skyfall                      # join the approved shots into one MP4
+studio cut skyfall --latest --twos      # review cut of the newest takes, anime timing
 studio budget                           # credits spent per project, current balance
 studio serve                            # review page for your phone over Wi-Fi (token-protected, read-only)
 ```

@@ -181,6 +181,26 @@ class StudioTest(unittest.TestCase):
                                               {"n": 1, "job_id": "j", "settings": {"draft": True}})
         self.assertEqual((params, media), ({"draft_job_id": "j", "resolution": "1080p"}, {}))
 
+    def test_video_references_and_reference_mode(self):
+        shot = self.p.shot("s01")
+        shot["video"]["prompt"] = "she runs"
+        ref = self.p.dir / "plate.png"
+        ref.write_bytes(PNG)
+        shot["video"]["references"] = {"image": ["plate.png"]}
+        info = self._info(draft=False)
+        info["params"] += [{"name": "image_references"},
+                           {"name": "mode", "enum": ["text-to-video", "image-to-video", "reference-to-video"]}]
+        _, params, media = cli._video_request(self.p, shot, info)
+        self.assertEqual(media["image-references"], [ref])
+        self.assertEqual(params["mode"], "reference-to-video")
+        shot["video"]["references"] = {"image": ["missing.png"]}
+        with self.assertRaises(SystemExit):
+            cli._video_request(self.p, shot, info)
+        seed = self._info(draft=True)
+        seed["params"] += [{"name": "mode", "enum": ["t2v", "omni_reference", "video_edit"]}]
+        _, params, _ = cli._video_request(self.p, self._shot_with_frames(), seed)
+        self.assertEqual(params["mode"], "omni_reference")
+
     def _pending(self, job_id, credits=10):
         shot = self.p.shot("s01")
         shot.setdefault("pending", []).append({"job_id": job_id, "final_of": None, "model": "m",
@@ -220,6 +240,47 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(len(self.p.shot("s01")["pending"]), 1)
         self.assertEqual(ledger.spent(self.ws, "demo"), 10)
 
+    def test_submit_retries_only_upload_failures(self):
+        calls = []
+        def fake_run(args, **kw):
+            calls.append(args)
+            if len(calls) == 1:
+                raise hf.HiggsfieldError("Higgsfield API error (HTTP 520). failed to PUT media bytes to upload_url: 520")
+            return '{"id": "11111111-2222-3333-4444-555555555555"}'
+        with mock.patch.object(hf, "run", side_effect=fake_run):
+            job, _ = hf.submit("m", {"prompt": "x"}, pause=0)
+        self.assertEqual((job, len(calls)), ("11111111-2222-3333-4444-555555555555", 2))
+        with mock.patch.object(hf, "run", side_effect=hf.HiggsfieldError("insufficient credits")) as r:
+            with self.assertRaises(hf.HiggsfieldError):
+                hf.submit("m", {"prompt": "x"}, pause=0)
+        self.assertEqual(r.call_count, 1)
+
+    def test_no_wait_queues_job_without_collecting(self):
+        import argparse
+        shot = self._shot_with_frames()
+        self.p.save_shot("s01", shot)
+        a = argparse.Namespace(workspace=str(self.ws.root), project="demo", shot="s01", yes=True,
+                               timeout=1, no_wait=True)
+        with mock.patch.object(hf, "model_info", return_value=self._info(draft=True)), \
+                mock.patch.object(hf, "quote", return_value=4), \
+                mock.patch.object(hf, "submit", return_value=("job-q", "{}")), \
+                mock.patch.object(cli, "_collect") as collect:
+            cli.cmd_draft(a)
+        collect.assert_not_called()
+        self.assertEqual([x["job_id"] for x in self.p.shot("s01")["pending"]], ["job-q"])
+        self.assertEqual(len(ledger.pending(self.ws)), 1)
+
+    def test_cut_command_trims_and_twos(self):
+        with mock.patch.object(cli.media, "need", return_value="ffmpeg"):
+            cmd = cli.media.concat_cmd(["a.mp4", "b.mp4"], "out.mp4", 848, 480, twos=True,
+                                       trims=[(0.5, 4.0), None], keep_audio=True)
+        graph = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn("[0:v]trim=start=0.500:end=4.000,setpts=PTS-STARTPTS,", graph)
+        self.assertIn("[0:a]atrim=start=0.500:end=4.000,asetpts=PTS-STARTPTS[a0]", graph)
+        self.assertIn("[1:a]anull[a1]", graph)
+        self.assertIn("fps=12,fps=24[v0]", graph)
+        self.assertIn("concat=n=2:v=1:a=1[v][a]", graph)
+
     def test_serve_token_ranges_and_safety(self):
         import threading
         import urllib.error
@@ -258,6 +319,26 @@ class StudioTest(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
 
+    def test_rules_reach_video_prompts(self):
+        shot = self.p.shot("s01")
+        shot["video"]["prompt"] = "she runs"
+        self.assertIn("never mirror the dragon", build_video_prompt(self.p, shot))
+
+    def test_markdown_pages(self):
+        from anime_studio.serve import markdown
+        out = markdown("# Title\n\nSome **bold** <b>x</b>\n- a\n1. one\n\n> SHE: hi")
+        for part in ("<h2>Title</h2>", "<strong>bold</strong>", "&lt;b&gt;", "<ul>\n<li>a</li>\n</ul>",
+                     "<ol>\n<li>one</li>", "<blockquote><p>SHE: hi</p></blockquote>"):
+            self.assertIn(part, out)
+        tab = markdown("Intro\n\n| | A | B |\n| --- | --- | --- |\n| x | **1** | 2 |\n\nAfter")
+        for part in ("<thead><tr><th></th><th>A</th><th>B</th></tr></thead>",
+                     "<tr><td>x</td><td><strong>1</strong></td><td>2</td></tr>", "<p>After</p>"):
+            self.assertIn(part, tab)
+        links = markdown("See [Wiki](https://en.wikipedia.org/wiki/The_Chosen_One_(trope)) and [bad](javascript:alert(1)).")
+        self.assertIn('<a href="https://en.wikipedia.org/wiki/The_Chosen_One_(trope)" rel="noreferrer">Wiki</a>', links)
+        self.assertNotIn("javascript:alert(1)\"", links)
+        self.assertNotIn('href="javascript', links)
+
     def test_parser_has_all_commands(self):
         p = build_parser()
         for cmd in ("init", "doctor", "new", "char", "shot", "image", "frame", "img",
@@ -265,8 +346,8 @@ class StudioTest(unittest.TestCase):
             p.parse_args([cmd] + {"init": ["x"], "new": ["x"], "char": ["x"], "shot": ["x"],
                                   "image": ["x", "s", "start"], "frame": ["x", "s", "end", "f.png"],
                                   "img": ["p", "--out", "o.png"], "quote": ["x", "s"], "draft": ["x", "s"],
-                                  "final": ["x", "s", "1"], "fetch": ["x"], "approve": ["x", "s", "1"], "strip": ["v.mp4"],
-                                  "cut": ["x"]}.get(cmd, []))
+                                  "final": ["x", "s", "1", "--no-wait"], "fetch": ["x"], "approve": ["x", "s", "1"], "strip": ["v.mp4"],
+                                  "cut": ["x", "--latest", "--twos", "--size", "848x480"]}.get(cmd, []))
 
 
 if __name__ == "__main__":

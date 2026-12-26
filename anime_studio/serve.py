@@ -81,7 +81,10 @@ img,video{width:100%;border-radius:6px;background:#000;display:block}
 .muted{color:#999;font-size:13px} .tag{display:inline-block;padding:1px 7px;border-radius:9px;background:#333;font-size:12px;margin-left:6px}
 .ok{background:#1f5132}.warn{background:#5a4a12}
 details{margin-top:6px} summary{cursor:pointer;color:#bbb} pre{white-space:pre-wrap;font-size:13px;color:#ccc}
-nav{font-size:14px;margin-bottom:8px} ul.files{list-style:none;padding:0} ul.files li{padding:4px 0;border-bottom:1px solid #222}
+nav{font-size:14px;margin-bottom:8px}
+.doc{max-width:760px} .doc h2{font-size:19px} .doc h3{font-size:16px;margin-top:16px} .doc li{margin:3px 0}
+.tablewrap{overflow-x:auto;margin:8px 0} .doc table{border-collapse:collapse;font-size:13px;min-width:560px} .doc th,.doc td{border:1px solid #333;padding:5px 7px;text-align:left;vertical-align:top} .doc th{background:#1b1b1b}
+blockquote{border-left:3px solid #555;margin:8px 0;padding:2px 12px;color:#ddd} code{background:#222;padding:0 4px;border-radius:3px} ul.files{list-style:none;padding:0} ul.files li{padding:4px 0;border-bottom:1px solid #222}
 """
 
 
@@ -94,6 +97,89 @@ def _page(title, body, crumbs=""):
 
 def _when(path):
     return dt.datetime.fromtimestamp(path.stat().st_mtime).strftime("%d %b %H:%M")
+
+
+def _inline(text):
+    text = html.escape(text, quote=False)
+    text = re.sub(r"`([^`]+)`", r"<code>\1</code>", text)
+    text = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", text)
+    text = re.sub(r"(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])", r"<em>\1</em>", text)
+    text = re.sub(r"\[([^\]]+)\]\((https?://[^\s()\"'<>]+(?:\([^\s()\"'<>]*\))?[^\s()\"'<>]*)\)",
+                  r'<a href="\2" rel="noreferrer">\1</a>', text)
+    return text
+
+
+def markdown(src):
+    """Enough Markdown for scripts and notes: headings, paragraphs, lists, quotes, tables, links, bold, code."""
+    out, para, lists, quote, table = [], [], [], [], []
+
+    def flush_para():
+        if para:
+            out.append("<p>" + _inline(" ".join(para)) + "</p>")
+            para.clear()
+
+    def close_lists(depth=0):
+        while len(lists) > depth:
+            out.append(f"</{lists.pop()}>")
+
+    def flush_quote():
+        if quote:
+            body = "".join(f"<p>{_inline(q)}</p>" for q in quote if q)
+            out.append(f"<blockquote>{body}</blockquote>")
+            quote.clear()
+
+    def flush_table():
+        if not table:
+            return
+        rows = [[c.strip() for c in r.strip().strip("|").split("|")] for r in table]
+        head = []
+        if len(rows) > 1 and all(re.fullmatch(r":?-{3,}:?", c) for c in rows[1]):
+            head, rows = rows[0], rows[2:]
+        cells = lambda r, tag: "".join(f"<{tag}>{_inline(c)}</{tag}>" for c in r)
+        thead = f"<thead><tr>{cells(head, 'th')}</tr></thead>" if head else ""
+        tbody = "".join(f"<tr>{cells(r, 'td')}</tr>" for r in rows)
+        out.append(f"<div class='tablewrap'><table>{thead}<tbody>{tbody}</tbody></table></div>")
+        table.clear()
+
+    for raw in src.splitlines():
+        line = raw.rstrip()
+        m_head = re.match(r"(#{1,4})\s+(.*)", line)
+        m_item = re.match(r"(\s*)([-*]|\d+\.)\s+(.*)", line)
+        if line.lstrip().startswith("|"):
+            flush_para(); close_lists(); flush_quote()
+            table.append(line)
+            continue
+        flush_table()
+        if line.startswith(">"):
+            flush_para(); close_lists()
+            quote.append(line[1:].strip())
+            continue
+        flush_quote()
+        if not line.strip():
+            flush_para()
+            continue
+        if m_head:
+            flush_para(); close_lists()
+            level = len(m_head.group(1)) + 1
+            out.append(f"<h{level}>{_inline(m_head.group(2))}</h{level}>")
+        elif m_item:
+            flush_para()
+            depth = len(m_item.group(1).replace("\t", "  ")) // 2 + 1
+            kind = "ol" if m_item.group(2)[0].isdigit() else "ul"
+            close_lists(depth)
+            if len(lists) == depth and lists[-1] != kind:
+                close_lists(depth - 1)
+            while len(lists) < depth:
+                lists.append(kind)
+                out.append(f"<{kind}>")
+            out.append(f"<li>{_inline(m_item.group(3))}</li>")
+        elif lists and raw.startswith("  "):
+            out[-1] = out[-1][:-5] + " " + _inline(line.strip()) + "</li>"
+        else:
+            close_lists()
+            para.append(line.strip())
+    flush_para(); flush_quote(); close_lists(); flush_table()
+    return "\n".join(out)
 
 
 class Site:
@@ -152,6 +238,11 @@ class Site:
         body = []
         if p.meta.get("style"):
             body.append(f"<p class='muted'>{html.escape(p.meta['style'])}</p>")
+        docs = sorted(p.dir.glob("*.md"))
+        if docs:
+            body.append("<h2>Documents</h2><ul class='files'>" + "".join(
+                f"<li><a href='{self.f(d)}'>{html.escape(d.stem)}</a> <span class='muted'>{_when(d)}</span></li>"
+                for d in docs) + "</ul>")
         chars = []
         for c in p.characters():
             data = p.character(c)
@@ -270,7 +361,14 @@ def make_handler(site):
                     return self.html(page, head) if page else self.error(404)
                 if kind == "f":
                     f = site.safe(rel)
-                    return self.file(f, head) if f and f.is_file() else self.error(404)
+                    if not (f and f.is_file()):
+                        return self.error(404)
+                    if f.suffix.lower() == ".md" and "raw" not in urlsplit(self.path).query:
+                        text = f.read_text(encoding="utf-8", errors="replace")
+                        title = f.stem
+                        crumbs = site.crumbs(html.escape(f.parent.name), html.escape(f.name))
+                        return self.html(_page(title, f"<div class='doc'>{markdown(text)}</div>", crumbs), head)
+                    return self.file(f, head)
             except SystemExit as e:      # a broken project file shows as a message, not a crash
                 return self.html(_page("Error", f"<pre>{html.escape(str(e))}</pre>"), head, 500)
             return self.error(404)
@@ -320,7 +418,10 @@ def make_handler(site):
                         return
                     code = 206
             self.send_response(code)
-            self.send_header("Content-Type", mimetypes.guess_type(path.name)[0] or "application/octet-stream")
+            ctype = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+            if path.suffix.lower() in (".md", ".txt", ".csv", ".json", ".jsonl", ".log"):
+                ctype = "text/plain; charset=utf-8"
+            self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(end - start + 1))
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Cache-Control", "no-cache")

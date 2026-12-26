@@ -203,9 +203,22 @@ def job_ids(res):
     return []
 
 
-def submit(model, params, media=None):
-    """Start a paid job without waiting; returns (job_id, raw_output). Local files are uploaded."""
-    out = run(["generate", "create", *job_args(model, params, media)], timeout=600, want_json=False)
+# A failed media upload happens before any job exists, so it is safe to try again.
+UPLOAD_RETRY_RE = re.compile(r"failed to PUT media bytes|upload_url: 5\d\d", re.I)
+
+
+def submit(model, params, media=None, retries=2, pause=5):
+    """Start a paid job without waiting; returns (job_id, raw_output). Local files are uploaded.
+    Upload failures (no job created yet) are retried; any other error is raised at once."""
+    import time
+    for attempt in range(retries + 1):
+        try:
+            out = run(["generate", "create", *job_args(model, params, media)], timeout=600, want_json=False)
+            break
+        except HiggsfieldError as e:
+            if attempt == retries or not UPLOAD_RETRY_RE.search(str(e)):
+                raise
+            time.sleep(pause)
     try:
         ids = job_ids(parse_json(out, "generate create"))
     except HiggsfieldError:

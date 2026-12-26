@@ -186,5 +186,7 @@ def build_video_prompt(project, shot_data):
     ids = identity_lines(project, shot_data["characters"])
     if ids:
         parts.append("Characters: " + " ".join(i.lstrip("- ") for i in ids))
+    for rule in project.meta.get("rules", []):
+        parts.append(f"Rule: {rule}")
     parts.append(vp)
     return "\n".join(parts)
